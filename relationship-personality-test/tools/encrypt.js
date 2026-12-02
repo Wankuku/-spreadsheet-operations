@@ -1,29 +1,40 @@
 /**
- * 加密构建脚本
+ * 加密构建脚本 · 48 小时轮换密码
  *
  * 用法：
- *   node tools/encrypt.js <密码>
- *   例：node tools/encrypt.js guanxi2026
+ *   node tools/encrypt.js
+ *   node tools/encrypt.js --start 2026-12-02 --slot-days 2 --count 16
  *
- * 作用：把 src/ 下的明文题库、维度、类型文案打包成 JSON，
- *       用 PBKDF2 + AES-256-GCM 加密，输出到 secure/payload.js。
+ * 原理（密钥封装）：
+ *   1. 生成一把随机主密钥 K
+ *   2. 用 K 把题库加密一次 → 密文 C（页面里只有这一份内容）
+ *   3. 每个 48 小时窗口生成一个独立密码 P_i，
+ *      用 PBKDF2(P_i) 派生的密钥把 K 封装成 wrapped_i
+ *   4. 页面收到密码后，逐个尝试解封 → 解出 K → 用 K 解 C
  *
- * 输出文件里只有密文，没有密码、没有明文。密码本身不落盘。
+ * 好处：
+ *   - 题库只加密一次，页面体积小
+ *   - 每个窗口的密码互相独立，拿到当期密码推不出其他窗口的密码
+ *   - 窗口过期后该密码自动失效，无需重新部署
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const PASSWORD = process.argv[2];
-if (!PASSWORD) {
-  console.error('❌ 缺少密码。用法：node tools/encrypt.js <密码>');
-  process.exit(1);
+/* ───────── 参数 ───────── */
+const args = process.argv.slice(2);
+function arg(name, fallback) {
+  const i = args.indexOf('--' + name);
+  return i !== -1 && args[i + 1] ? args[i + 1] : fallback;
 }
 
-const ITERATIONS = 210000; // PBKDF2 迭代次数
+const START_DATE = arg('start', new Date().toISOString().slice(0, 10)); // YYYY-MM-DD
+const SLOT_DAYS  = parseInt(arg('slot-days', '2'), 10);                // 每窗口天数
+const COUNT      = parseInt(arg('count', '16'), 10);                   // 生成多少个窗口
+const ITERATIONS = 150000;
 
-/* ── 读取明文源 ── */
+/* ───────── 读取明文源 ───────── */
 global.window = {};
 require(path.join(__dirname, '..', 'src', 'dimensions.js'));
 require(path.join(__dirname, '..', 'src', 'questions.js'));
@@ -41,35 +52,125 @@ if (!payloadData.questions || payloadData.questions.length !== 50) {
   process.exit(1);
 }
 
-const plaintext = JSON.stringify(payloadData);
+/* ───────── 主密钥 + 内容加密 ───────── */
+const masterKey = crypto.randomBytes(32);
+const contentIv = crypto.randomBytes(12);
 
-/* ── 加密 ── */
-const salt = crypto.randomBytes(16);
-const iv = crypto.randomBytes(12);
-const key = crypto.pbkdf2Sync(PASSWORD, salt, ITERATIONS, 32, 'sha256');
+const contentCipher = crypto.createCipheriv('aes-256-gcm', masterKey, contentIv);
+const contentEnc = Buffer.concat([
+  contentCipher.update(JSON.stringify(payloadData), 'utf8'),
+  contentCipher.final()
+]);
+const contentTag = contentCipher.getAuthTag();
+const contentBlob = Buffer.concat([contentEnc, contentTag]).toString('base64');
 
-const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-const tag = cipher.getAuthTag();
+/* ───────── 密码生成 ───────── */
+// 去掉易混淆字符：0/O、1/I/L
+const CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-const blob = {
-  v: 1,
-  iter: ITERATIONS,
-  salt: salt.toString('base64'),
-  iv: iv.toString('base64'),
-  // 密文尾部追加 GCM 认证标签
-  data: Buffer.concat([encrypted, tag]).toString('base64')
-};
+function randomPassword() {
+  const bytes = crypto.randomBytes(8);
+  let s = '';
+  for (let i = 0; i < 8; i++) s += CHARSET[bytes[i] % CHARSET.length];
+  return s.slice(0, 4) + '-' + s.slice(4);
+}
 
-/* ── 输出 ── */
-const out = '/* 自动生成，请勿手改。重新生成：node tools/encrypt.js <密码> */\n' +
-            'window.SECURE_PAYLOAD = ' + JSON.stringify(blob) + ';\n';
+function fmtDate(d) {
+  return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+}
+function isoDate(d) {
+  return d.getFullYear() + '-' +
+         String(d.getMonth() + 1).padStart(2, '0') + '-' +
+         String(d.getDate()).padStart(2, '0');
+}
+
+/* ───────── 生成窗口 ───────── */
+const parts = START_DATE.split('-').map(Number);
+const baseDate = new Date(parts[0], parts[1] - 1, parts[2]);
+
+const slots = [];
+const passwordRows = [];
+const used = new Set();
+
+for (let i = 0; i < COUNT; i++) {
+  const start = new Date(baseDate);
+  start.setDate(start.getDate() + i * SLOT_DAYS);
+
+  const end = new Date(start);
+  end.setDate(end.getDate() + SLOT_DAYS - 1);
+
+  let password;
+  do { password = randomPassword(); } while (used.has(password));
+  used.add(password);
+
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const kek = crypto.pbkdf2Sync(password, salt, ITERATIONS, 32, 'sha256');
+
+  const wrapCipher = crypto.createCipheriv('aes-256-gcm', kek, iv);
+  const wrapped = Buffer.concat([wrapCipher.update(masterKey), wrapCipher.final()]);
+  const wrapTag = wrapCipher.getAuthTag();
+
+  slots.push({
+    n: i + 1,
+    from: isoDate(start),
+    to: isoDate(end),
+    label: fmtDate(start) + '–' + fmtDate(end),
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    w: Buffer.concat([wrapped, wrapTag]).toString('base64')
+  });
+
+  passwordRows.push({
+    n: i + 1,
+    label: fmtDate(start) + ' – ' + fmtDate(end),
+    from: isoDate(start),
+    to: isoDate(end),
+    password
+  });
+}
+
+/* ───────── 输出 payload.js ───────── */
+const payloadJs =
+  '/* 自动生成，请勿手改。重新生成：node tools/encrypt.js */\n' +
+  'window.SECURE = ' + JSON.stringify({
+    v: 2,
+    iter: ITERATIONS,
+    content: { iv: contentIv.toString('base64'), data: contentBlob },
+    slots: slots
+  }) + ';\n';
 
 const outPath = path.join(__dirname, '..', 'secure', 'payload.js');
-fs.writeFileSync(outPath, out, 'utf8');
+fs.writeFileSync(outPath, payloadJs, 'utf8');
 
+/* ───────── 输出密码表 ───────── */
+let md = '# 访问密码表\n\n';
+md += '> 生成时间：' + new Date().toLocaleString('zh-CN') + '\n';
+md += '> 覆盖窗口：' + passwordRows[0].from + ' 至 ' + passwordRows[passwordRows.length - 1].to + '\n';
+md += '> 每个密码有效期 ' + SLOT_DAYS + ' 天，过期自动失效，无需重新部署。\n\n';
+md += '| # | 有效期 | 起始日 | 结束日 | 密码 |\n';
+md += '|---|---|---|---|---|\n';
+passwordRows.forEach(function (r) {
+  md += '| ' + r.n + ' | ' + r.label + ' | ' + r.from + ' | ' + r.to + ' | `' + r.password + '` |\n';
+});
+md += '\n⚠️ 此文件含全部密码，已在 .gitignore 中排除，不要提交、不要外发整份表。\n';
+
+const pwPath = path.join(__dirname, '..', 'secure', 'passwords.md');
+fs.writeFileSync(pwPath, md, 'utf8');
+
+/* ───────── 控制台输出 ───────── */
 console.log('✅ 已生成', outPath);
-console.log('   题目数量：', payloadData.questions.length);
-console.log('   密文大小：', (out.length / 1024).toFixed(1), 'KB');
-console.log('   迭代次数：', ITERATIONS);
-console.log('   ⚠️ 密码未写入任何文件，请自行保管。忘记密码只能重新加密。');
+console.log('   题库：' + payloadData.questions.length + ' 题');
+console.log('   窗口：' + COUNT + ' 个 × ' + SLOT_DAYS + ' 天 = ' + (COUNT * SLOT_DAYS) + ' 天');
+console.log('   页面体积：' + (payloadJs.length / 1024).toFixed(1) + ' KB');
+console.log('   密码表：' + pwPath);
+console.log('');
+console.log('┌────┬────────────────┬──────────────┐');
+console.log('│ #  │ 有效期         │ 密码         │');
+console.log('├────┼────────────────┼──────────────┤');
+passwordRows.forEach(function (r) {
+  const n = String(r.n).padEnd(2);
+  const label = r.label.padEnd(14);
+  console.log('│ ' + n + ' │ ' + label + ' │ ' + r.password.padEnd(12) + ' │');
+});
+console.log('└────┴────────────────┴──────────────┘');

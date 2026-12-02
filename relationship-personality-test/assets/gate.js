@@ -1,9 +1,14 @@
 /* ═══════════════════════════════════════
-   门禁 · 密码解密
+   门禁 · 密码解密（48 小时轮换）
    ───────────────────────────────────────
-   页面本身不含任何题目。题库以 AES-256-GCM 密文形式存放在
-   secure/payload.js 中，只有输入正确密码才能解密出题目。
-   密码错误 → 认证标签校验失败 → 拿不到任何内容。
+   页面本身不含任何题目。
+
+   secure/payload.js 的结构：
+     content  —— 用主密钥 K 加密的题库（只有一份）
+     slots[]  —— 每个 48 小时窗口一个密码，各自把 K 封装起来
+
+   流程：密码 → PBKDF2 派生 → 解封某个 slot 拿到 K → 用 K 解题库。
+   密码错 → 解封失败（GCM 认证不通过）→ 拿不到任何内容。
    ═══════════════════════════════════════ */
 
 (function () {
@@ -18,7 +23,7 @@
   var msg = document.getElementById('gate-msg');
   var form = document.getElementById('gate-form');
 
-  /* ── base64 → Uint8Array ── */
+  /* ── 工具 ── */
   function b64ToBytes(b64) {
     var bin = atob(b64);
     var bytes = new Uint8Array(bin.length);
@@ -26,37 +31,73 @@
     return bytes;
   }
 
-  /* ── 用密码派生密钥并解密 ── */
-  async function decryptWith(password) {
-    var blob = window.SECURE_PAYLOAD;
-    if (!blob) throw new Error('PAYLOAD_MISSING');
+  function todayISO() {
+    var d = new Date();
+    function p(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
 
+  async function deriveKek(password, saltB64, iterations) {
     var enc = new TextEncoder();
     var baseKey = await crypto.subtle.importKey(
       'raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']
     );
-
-    var key = await crypto.subtle.deriveKey(
-      {
-        name: 'PBKDF2',
-        salt: b64ToBytes(blob.salt),
-        iterations: blob.iter,
-        hash: 'SHA-256'
-      },
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: b64ToBytes(saltB64), iterations: iterations, hash: 'SHA-256' },
       baseKey,
       { name: 'AES-GCM', length: 256 },
       false,
       ['decrypt']
     );
+  }
 
-    // 密码错误时这里会抛异常（GCM 认证失败）
-    var plainBuf = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: b64ToBytes(blob.iv) },
-      key,
-      b64ToBytes(blob.data)
+  /* ── 解封一个 slot，拿到主密钥 ── */
+  async function unwrapSlot(password, slot, iterations) {
+    var kek = await deriveKek(password, slot.salt, iterations);
+    var buf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBytes(slot.iv) },
+      kek,
+      b64ToBytes(slot.w)
     );
+    return crypto.subtle.importKey(
+      'raw', buf, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+    );
+  }
 
-    return JSON.parse(new TextDecoder().decode(plainBuf));
+  /* ── 用主密钥解出题库 ── */
+  async function decryptContent(masterKey, content) {
+    var buf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBytes(content.iv) },
+      masterKey,
+      b64ToBytes(content.data)
+    );
+    return JSON.parse(new TextDecoder().decode(buf));
+  }
+
+  /* ── 用密码尝试解锁 ── */
+  async function unlockWith(password) {
+    var secure = window.SECURE;
+    if (!secure || !secure.slots) throw new Error('PAYLOAD_MISSING');
+
+    var today = todayISO();
+
+    // 优先只试「当期窗口」，避免每次都跑 16 次 PBKDF2
+    var active = secure.slots.filter(function (s) {
+      return s.from <= today && today <= s.to;
+    });
+
+    // 用户设备时间异常时兜底：全量尝试
+    var candidates = active.length ? active : secure.slots;
+
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        var masterKey = await unwrapSlot(password, candidates[i], secure.iter);
+        return await decryptContent(masterKey, secure.content);
+      } catch (e) {
+        // 这个窗口不对，继续试下一个
+      }
+    }
+    throw new Error('BAD_PASSWORD');
   }
 
   /* ── 解密成功后装载应用 ── */
@@ -90,7 +131,7 @@
   async function handleSubmit(e) {
     if (e) e.preventDefault();
 
-    var password = (input.value || '').trim();
+    var password = (input.value || '').trim().toUpperCase();
     if (!password) {
       setMsg('请输入访问密码', 'error');
       input.focus();
@@ -106,12 +147,12 @@
     setMsg('');
 
     try {
-      var data = await decryptWith(password);
+      var data = await unlockWith(password);
       try { sessionStorage.setItem(STORAGE_KEY, password); } catch (err) { /* 忽略 */ }
       boot(data);
     } catch (err) {
       setLoading(false);
-      setMsg('密码不正确，请检查后重试', 'error');
+      setMsg('密码不正确，或已过期。请向发送者索取当前密码。', 'error');
       input.select();
       gate.classList.add('is-shake');
       setTimeout(function () { gate.classList.remove('is-shake'); }, 400);
@@ -126,7 +167,7 @@
     try { saved = sessionStorage.getItem(STORAGE_KEY); } catch (e) { return; }
     if (!saved) return;
 
-    decryptWith(saved).then(function (data) {
+    unlockWith(saved).then(function (data) {
       boot(data);
     }).catch(function () {
       try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) {}
