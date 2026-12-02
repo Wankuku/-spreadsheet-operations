@@ -34,6 +34,13 @@ const SLOT_DAYS  = parseInt(arg('slot-days', '2'), 10);                // 每窗
 const COUNT      = parseInt(arg('count', '16'), 10);                   // 生成多少个窗口
 const ITERATIONS = 150000;
 
+/**
+ * 简化模式：--simple <密码>
+ * 只生成一个长期有效的密码，不做 48 小时轮换。
+ * 用于测试阶段。正式上线用轮换模式。
+ */
+const SIMPLE_PASSWORD = arg('simple', null);
+
 /* ───────── 读取明文源 ───────── */
 global.window = {};
 require(path.join(__dirname, '..', 'src', 'dimensions.js'));
@@ -92,17 +99,8 @@ const slots = [];
 const passwordRows = [];
 const used = new Set();
 
-for (let i = 0; i < COUNT; i++) {
-  const start = new Date(baseDate);
-  start.setDate(start.getDate() + i * SLOT_DAYS);
-
-  const end = new Date(start);
-  end.setDate(end.getDate() + SLOT_DAYS - 1);
-
-  let password;
-  do { password = randomPassword(); } while (used.has(password));
-  used.add(password);
-
+/** 把主密钥用某个密码封装成一个 slot */
+function makeSlot(n, password, from, to, label) {
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
   const kek = crypto.pbkdf2Sync(password, salt, ITERATIONS, 32, 'sha256');
@@ -112,22 +110,37 @@ for (let i = 0; i < COUNT; i++) {
   const wrapTag = wrapCipher.getAuthTag();
 
   slots.push({
-    n: i + 1,
-    from: isoDate(start),
-    to: isoDate(end),
-    label: fmtDate(start) + '–' + fmtDate(end),
+    n: n,
+    from: from,
+    to: to,
+    label: label,
     salt: salt.toString('base64'),
     iv: iv.toString('base64'),
     w: Buffer.concat([wrapped, wrapTag]).toString('base64')
   });
 
-  passwordRows.push({
-    n: i + 1,
-    label: fmtDate(start) + ' – ' + fmtDate(end),
-    from: isoDate(start),
-    to: isoDate(end),
-    password
-  });
+  passwordRows.push({ n: n, label: label, from: from, to: to, password: password });
+}
+
+if (SIMPLE_PASSWORD) {
+  /* ── 简化模式：一个长期有效的密码 ── */
+  makeSlot(1, SIMPLE_PASSWORD.toUpperCase(), '1970-01-01', '2999-12-31', '长期有效');
+} else {
+  /* ── 轮换模式：每 SLOT_DAYS 天一个密码 ── */
+  for (let i = 0; i < COUNT; i++) {
+    const start = new Date(baseDate);
+    start.setDate(start.getDate() + i * SLOT_DAYS);
+
+    const end = new Date(start);
+    end.setDate(end.getDate() + SLOT_DAYS - 1);
+
+    let password;
+    do { password = randomPassword(); } while (used.has(password));
+    used.add(password);
+
+    makeSlot(i + 1, password, isoDate(start), isoDate(end),
+             fmtDate(start) + '–' + fmtDate(end));
+  }
 }
 
 /* ───────── 输出 payload.js ───────── */
@@ -146,8 +159,12 @@ fs.writeFileSync(outPath, payloadJs, 'utf8');
 /* ───────── 输出密码表 ───────── */
 let md = '# 访问密码表\n\n';
 md += '> 生成时间：' + new Date().toLocaleString('zh-CN') + '\n';
-md += '> 覆盖窗口：' + passwordRows[0].from + ' 至 ' + passwordRows[passwordRows.length - 1].to + '\n';
-md += '> 每个密码有效期 ' + SLOT_DAYS + ' 天，过期自动失效，无需重新部署。\n\n';
+if (SIMPLE_PASSWORD) {
+  md += '> 模式：**简化模式（测试用）** —— 一个长期有效的密码，不轮换。\n\n';
+} else {
+  md += '> 模式：**轮换模式（正式用）** —— 覆盖 ' + passwordRows[0].from + ' 至 ' +
+        passwordRows[passwordRows.length - 1].to + '，每 ' + SLOT_DAYS + ' 天一个。\n\n';
+}
 md += '| # | 有效期 | 起始日 | 结束日 | 密码 |\n';
 md += '|---|---|---|---|---|\n';
 passwordRows.forEach(function (r) {
@@ -161,7 +178,11 @@ fs.writeFileSync(pwPath, md, 'utf8');
 /* ───────── 控制台输出 ───────── */
 console.log('✅ 已生成', outPath);
 console.log('   题库：' + payloadData.questions.length + ' 题');
-console.log('   窗口：' + COUNT + ' 个 × ' + SLOT_DAYS + ' 天 = ' + (COUNT * SLOT_DAYS) + ' 天');
+if (SIMPLE_PASSWORD) {
+  console.log('   模式：简化（长期有效，不轮换）');
+} else {
+  console.log('   模式：轮换 ' + COUNT + ' 个 × ' + SLOT_DAYS + ' 天 = ' + (COUNT * SLOT_DAYS) + ' 天');
+}
 console.log('   页面体积：' + (payloadJs.length / 1024).toFixed(1) + ' KB');
 console.log('   密码表：' + pwPath);
 console.log('');
