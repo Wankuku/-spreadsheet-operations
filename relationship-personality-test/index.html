@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>关系模式测试</title>
+<meta name="description" content="50 道题，10 个维度，看清你在亲密关系里的真实模式。">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<!-- ══════════ 门禁 ══════════ -->
+<div class="gate" id="gate">
+  <form class="gate-card" id="gate-form" autocomplete="off">
+    <div class="gate-mark">关系模式</div>
+    <h1 class="gate-title">这是一份<br>需要邀请的测试</h1>
+    <p class="gate-desc">输入发给你的访问密码，开始测试。</p>
+
+    <input
+      class="gate-input"
+      id="gate-input"
+      type="password"
+      placeholder="访问密码"
+      autocomplete="off"
+      spellcheck="false"
+    >
+
+    <button class="gate-btn" id="gate-btn" type="submit">进入测试</button>
+
+    <div class="gate-msg" id="gate-msg"></div>
+  </form>
+
+  <p class="gate-foot">内容已加密，密码错误无法查看任何题目。</p>
+</div>
+
+<!-- ══════════ 应用 ══════════ -->
+<div class="app" id="app-root" hidden>
+
+  <!-- 封面 -->
+  <section class="screen is-active" id="screen-intro">
+    <div class="intro">
+      <div class="intro-mark">关系模式</div>
+      <h1 class="intro-title">你在亲密关系里<br>是什么形状</h1>
+      <p class="intro-sub">
+        50 道题，10 个维度。不测好坏，只画一张你自己的地形图。
+      </p>
+
+      <ul class="intro-meta">
+        <li><span>50</span>道题</li>
+        <li><span>10</span>个维度</li>
+        <li><span>6</span>分钟</li>
+      </ul>
+
+      <button class="btn btn-primary" id="btn-start">开始测试</button>
+
+      <p class="intro-note">
+        请按第一反应作答，不要想"应该怎样"。<br>
+        结果仅供自我觉察，不构成任何诊断。
+      </p>
+    </div>
+  </section>
+
+  <!-- 答题 -->
+  <section class="screen" id="screen-quiz">
+    <header class="quiz-head">
+      <div class="progress-track"><div class="progress-bar" id="progress-bar"></div></div>
+      <div class="progress-text"><span id="progress-now">1</span> / <span id="progress-total">50</span></div>
+    </header>
+
+    <div class="quiz-body">
+      <p class="quiz-index" id="quiz-index">01</p>
+      <h2 class="quiz-question" id="quiz-question">题目加载中…</h2>
+      <div class="options" id="options"></div>
+    </div>
+
+    <footer class="quiz-foot">
+      <button class="btn btn-ghost" id="btn-back">上一题</button>
+    </footer>
+  </section>
+
+  <!-- 结果 -->
+  <section class="screen" id="screen-result">
+    <div class="result" id="result-root"></div>
+  </section>
+
+</div>
+
+<script src="secure/payload.js"></script>
+<script src="assets/gate.js"></script>
+</body>
+</html>

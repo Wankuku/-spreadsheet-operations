@@ -29,3 +29,6 @@ data/raw/*.csv.gz
 # 编辑器
 .vscode/
 .idea/
+
+# 关系模式测试：明文题库只留在本机，仓库里只存加密后的 secure/payload.js
+relationship-personality-test/src/
