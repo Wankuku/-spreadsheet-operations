@@ -22,7 +22,8 @@
 
 | 目录 | 说明 |
 |---|---|
-| `relationship-personality-test/` | 关系模式测试 · 付费 H5 人格测试产品。入口 `index.html`，说明见其 README。 |
+| `test/` | 测试网页集合。每个测试项目一个子目录，可独立发布。 |
+| `test/test1/` | 关系模式测试 · H5 人格测试（50 题 / 10 维 / 雷达图报告）。入口 `index.html`。 |
 
 ## 当前任务
 

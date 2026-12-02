@@ -30,6 +30,6 @@ data/raw/*.csv.gz
 .vscode/
 .idea/
 
-# 关系模式测试：明文题库只留在本机，仓库里只存加密后的 secure/payload.js
-relationship-personality-test/src/
-relationship-personality-test/secure/passwords.md
+# 测试网页（test/ 下每个子项目）：明文题库与密码表只留本机，仓库里只存密文
+test/*/src/
+test/*/secure/passwords.md
