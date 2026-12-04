@@ -29,10 +29,10 @@ index.html
 ### 简化模式（测试阶段用，当前生效）
 
 ```bash
-node tools/encrypt.js --simple guanxi2026
+node tools/encrypt.js --simple <password>
 ```
 
-一个长期有效的密码，不轮换。当前密码：`GUANXI2026`（输入不分大小写）。
+一个长期有效的密码，不轮换。密码不在文档中写明，以本地安全记录为准。
 
 ### 轮换模式（正式上线用）
 
@@ -97,7 +97,7 @@ git add -A && git commit -m "更新题库"
 明文没进仓库，用任意一个有效密码还原：
 
 ```bash
-node tools/decrypt.js DND4-DGBF
+node tools/decrypt.js <password>
 ```
 
 还原出的 `src/*.js` 是格式化 JSON，注释和排版会丢失，但内容完整。
